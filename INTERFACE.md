@@ -31,7 +31,25 @@ Um `dict` que possa ser convertido em JSON (vai trafegar pela rede).
 
 - `op`: `set`, `get`, `delete`, `incr` ou `cas`
 - `key` / `value`: o que a operação usa
+- `expected`: só no `cas`. Valor que a chave precisa ter para ser trocada.
 - `client_id` + `seq`: identificam o pedido. Se o cliente reenviar o mesmo pedido, ele não é executado duas vezes.
+
+Exemplo de `cas`:
+
+```python
+{"op": "cas", "key": "x", "expected": 5, "value": 10, "client_id": "c1", "seq": 4}
+```
+
+| `op` | Campos | Resultado |
+|---|---|---|
+| `set` | `key`, `value` | `{"ok": True}` |
+| `get` | `key` | `{"ok": True, "value": ...}` (`None` se a chave não existe) |
+| `delete` | `key` | `{"ok": True, "deleted": True/False}` |
+| `incr` | `key`, `value` (opcional, padrão 1) | `{"ok": True, "value": novo}`. Só com inteiros. Chave que não existe vale 0. |
+| `cas` | `key`, `expected`, `value` | `{"ok": True, "swapped": True}` ou `{"ok": True, "swapped": False, "value": atual}` |
+
+- O `get` também passa pelo log. Assim a leitura só é respondida depois do commit.
+- Pedido com `seq` menor que o último já executado daquele cliente devolve erro.
 
 ---
 
@@ -43,12 +61,15 @@ Um `dict` que possa ser convertido em JSON (vai trafegar pela rede).
 | `get_entry(index) -> entrada` | Devolve a entrada naquela posição. |
 | chamar `applier.advance(commit_index)` | Toda vez que o `commit_index` aumentar. É a única linha de integração. |
 
+- `advance` precisa ser chamado **no líder e nos seguidores** (quando o `leaderCommit` recebido fizer o `commit_index` subir). Senão as réplicas não ficam iguais.
+- Chamar `advance` **fora do lock do Raft**, ou usar `threading.RLock`. O `advance` chama `get_entry`, e se os dois usarem o mesmo `Lock` o nó trava.
+
 ## 4. O que o P4 entrega
 
 | Função | O que faz |
 |---|---|
 | `advance(commit_index)` | Aplica, em ordem, tudo de `last_applied + 1` até `commit_index`. Chamar duas vezes com o mesmo valor não aplica nada de novo. |
-| `wait(index, term) -> resultado` | Bloqueia até a entrada `index` ser aplicada e devolve o resultado. Se o `term` da entrada aplicada for diferente do esperado, devolve erro (outro líder sobrescreveu o pedido, o cliente deve tentar de novo). |
+| `wait(index, term, timeout=5.0) -> resultado` | Bloqueia até a entrada `index` ser aplicada e devolve o resultado. Se o `term` da entrada aplicada for diferente do esperado, devolve erro (outro líder sobrescreveu o pedido, o cliente deve tentar de novo). Se passar do `timeout`, devolve `{"error": "timeout esperando commit"}`. |
 
 ---
 
