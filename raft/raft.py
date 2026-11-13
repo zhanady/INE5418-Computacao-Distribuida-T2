@@ -36,7 +36,7 @@ LEADER = "LEADER"
 @dataclass
 class RaftConfig:
     # Determina o período de timeout de eleições
-    election_timeout_min: float = 2.0
+    election_timeout_min: float = 3.0
     election_timeout_max: float = 6.0
     # Determina de quanto em quanto tempo ocorre a verificação do
     # timeout das eleições
@@ -111,9 +111,9 @@ class RaftNode:
         )
 
     # Resgata um entry do log
-    def _get_entry(self, idx):
-        e = self.log[idx]
-        return {"index": idx, "term": e.term, "command": e.command}
+    def _get_entry(self, index):
+        e = self.log[index]
+        return {"index": index, "term": e.term, "command": e.command}
 
     # Inicia a execução do servidor
     async def start(self):
@@ -386,17 +386,17 @@ class RaftNode:
             # Heartbeat (entries vazio) também passa pela verificação de consistência
             if len(self.log) > prev_log_index and self.log[prev_log_index].term == prev_log_term:
                 success = True
-                insert_idx = prev_log_index + 1
+                insert_index = prev_log_index + 1
                 for entry_data in entries:
                     new_entry = LogEntry(entry_data["term"], entry_data["command"])
                     # Realiza a substituição do log do Follower pelo log do Leader se necessário
-                    if insert_idx < len(self.log):
-                        if self.log[insert_idx].term != new_entry.term:
-                            self.log = self.log[:insert_idx]
+                    if insert_index < len(self.log):
+                        if self.log[insert_index].term != new_entry.term:
+                            self.log = self.log[:insert_index]
                             self.log.append(new_entry)
                     else:
                         self.log.append(new_entry)
-                    insert_idx += 1
+                    insert_index += 1
 
                 # Último índice que o líder confirmou com esta mensagem. Entradas
                 # além dele (cauda antiga) não podem ser contadas nem commitadas.
@@ -444,6 +444,7 @@ class RaftNode:
                 if matches >= majority:
                     self.commit_index = n
                     self.applier.advance(self.commit_index)
+                    print(f"[{self.node_id}] Commit realizado no entry de índice {self.commit_index}!")
                     break
 
 
@@ -503,8 +504,8 @@ async def run_cluster_and_ui(nodes_dict):
             print(f"Termo Atual: {node.current_term} | Commit Index: {node.commit_index}")
             print(f"Máquina de Estados (KV): {node.state_machine.snapshot()}")
             print("Logs:")
-            for idx, entry in enumerate(node.log):
-                print(f"  [{idx}] Termo: {entry.term} | Cmd: {entry.command}")
+            for index, entry in enumerate(node.log):
+                print(f"  [{index}] Termo: {entry.term} | Cmd: {entry.command}")
         print("=" * 55)
 
         for node in nodes_dict.values():
