@@ -1,7 +1,7 @@
+import asyncio
 import logging
 import threading
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("applier")
 
 class Applier:
@@ -26,7 +26,7 @@ class Applier:
                 self.last_applied = idx
                 self._results[idx] = (entry["term"], result)
                 self._results.pop(idx - self._keep, None) # limita a memoria
-                log.info("aplicado idx=%d term=%d cmd=%s -> %s", idx, entry["term"], entry["command"], result)
+                log.debug("aplicado idx=%d term=%d cmd=%s -> %s", idx, entry["term"], entry["command"], result)
             self._cond.notify_all()
 
     def wait(self, index, term, timeout=5.0):
@@ -41,3 +41,10 @@ class Applier:
             if applied_term != term:
                 return {"error": "entrada sobrescrita por outro lider, tente de novo"}
             return result
+
+    # Versão para usar dentro do asyncio: wait() bloqueia a thread, e como o
+    # Raft roda no event loop, por isso a espera vai
+    # para uma thread do executor e o event loop continua livre.
+    async def wait_async(self, index, term, timeout=5.0):
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, self.wait, index, term, timeout)

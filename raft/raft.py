@@ -42,10 +42,17 @@ class RaftConfig:
     # timeout das eleições
     election_tick_interval: float = 0.2
     # Determina o período que o "cliente" manda requisições
-    client_req_min: float = 1.0
-    client_req_max: float = 3.0
+    # Precisa ser menor que election_timeout_min: sem heartbeats periódicos,
+    # o timer dos seguidores só é reiniciado pelas requisições do cliente.
+    client_req_min: float = 0.5
+    client_req_max: float = 1.5
     # Determina o timeout para um commit ser realizado
     # applier_wait_timeout: float = 3.0
+
+
+# Lançada por propose() quando o nó não é o líder
+class NotLeader(Exception):
+    pass
 
 
 # Classe que explicita um log entry
@@ -320,8 +327,17 @@ class RaftNode:
                 # Se for "delete", não precisa de "value"
 
                 print(f"[{self.node_id}] (Cliente Simulado) Criando comando: {cmd}")
-                self.log.append(LogEntry(self.current_term, cmd))
-                self.broadcast_append_entries()
+                self.propose(cmd)
+
+    # Coloca o comando no log do líder e replica. Não espera o commit;
+    # use applier.wait/wait_async(index, term) para obter o resultado.
+    def propose(self, command):
+        if not self.is_active or self.state != LEADER:
+            raise NotLeader(self.node_id)
+        self.log.append(LogEntry(self.current_term, command))
+        index = len(self.log) - 1
+        self.broadcast_append_entries()
+        return index, self.current_term
 
     # Envia em broadcast os AppendEntries RPC por parte do Leader
     def broadcast_append_entries(self, heartbeat=False):
@@ -331,7 +347,7 @@ class RaftNode:
                 prev_log_index = self.next_index.get(peer_id, len(self.log)) - 1
                 prev_log_term = self.log[prev_log_index].term if prev_log_index < len(self.log) else 0
                 if heartbeat:
-                    entries = None
+                    entries = []
                 else:
                     entries = [e.to_dict() for e in self.log[prev_log_index + 1:]]
 
@@ -359,6 +375,7 @@ class RaftNode:
         leader_commit = msg["leaderCommit"]
 
         success = False
+        last_new_index = 0
         # O AppendEntries só é aceito se o term recebido for no mínimo igual
         # ao do servidor que recebeu.
         if term >= self.current_term:
@@ -366,10 +383,8 @@ class RaftNode:
             self.reset_election_timeout()
             self.current_term = term
 
-            # Se for heartbeat
-            if entries is None:
-                success = True
-            elif len(self.log) > prev_log_index and self.log[prev_log_index].term == prev_log_term:
+            # Heartbeat (entries vazio) também passa pela verificação de consistência
+            if len(self.log) > prev_log_index and self.log[prev_log_index].term == prev_log_term:
                 success = True
                 insert_idx = prev_log_index + 1
                 for entry_data in entries:
@@ -383,15 +398,18 @@ class RaftNode:
                         self.log.append(new_entry)
                     insert_idx += 1
 
+                # Último índice que o líder confirmou com esta mensagem. Entradas
+                # além dele (cauda antiga) não podem ser contadas nem commitadas.
+                last_new_index = prev_log_index + len(entries)
                 if leader_commit > self.commit_index:
-                    self.commit_index = min(leader_commit, len(self.log) - 1)
+                    self.commit_index = min(leader_commit, last_new_index)
                     self.applier.advance(self.commit_index)
 
         resp = {
             "type": "APPEND_ENTRIES_RESP",
             "term": self.current_term,
             "success": success,
-            "matchIndex": len(self.log) - 1 if success else 0,
+            "matchIndex": last_new_index if success else 0,
             "fromId": self.node_id
         }
         self.send_message(leader_id, resp)
@@ -403,11 +421,14 @@ class RaftNode:
         if self.state == LEADER and msg["term"] == self.current_term:
             peer_id = msg["fromId"]
             if msg["success"]:
-                self.match_index[peer_id] = msg["matchIndex"]
-                self.next_index[peer_id] = msg["matchIndex"] + 1
-                self.try_commit_entries()
+                # respostas podem chegar fora de ordem (UDP); ignora as atrasadas com matchIndex menor
+                if msg["matchIndex"] > self.match_index.get(peer_id, 0):
+                    self.match_index[peer_id] = msg["matchIndex"]
+                    self.next_index[peer_id] = msg["matchIndex"] + 1
+                    self.try_commit_entries()
             else:
-                if self.next_index.get(peer_id, 1) > 1:
+                # recusa atrasada não pode levar next_index abaixo do que já foi confirmado
+                if self.next_index.get(peer_id, 1) > self.match_index.get(peer_id, 0) + 1:
                     self.next_index[peer_id] -= 1
 
     # Verifica se parte majoritária dos nodos confirmou o entry. Se sim,
