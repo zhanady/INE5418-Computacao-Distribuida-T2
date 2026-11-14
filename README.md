@@ -52,7 +52,7 @@ Na **raiz do projeto** (a pasta que contém `raft/` e `statemachine/`), rode:
 python3 -m raft.raft
 ```
 
-No Windows, use `python` no lugar de `python3`. Use exatamente esse formato: rodar `python -m raft/raft.py`. 
+No Windows, use `python` no lugar de `python3`. Use exatamente esse formato: rodar `python3 -m raft.raft`. 
 
 Um único comando sobe os 5 nós (`node1` a `node5`, portas 5001 a 5005) e abre a janela **Controle Cluster**. Cada nó é uma tarefa dentro do mesmo processo, então não é preciso abrir um terminal por nó.
 
